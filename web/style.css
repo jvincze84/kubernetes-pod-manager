@@ -107,3 +107,22 @@ td.actions .btn { margin-left: 4px; }
 }
 .ns-opt { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 13px; cursor: pointer; }
 .ns-legend { margin: 6px 0 4px; font-size: 12px; }
+
+/* Pod részletek */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; padding: 1px 8px; font: 12px ui-monospace, Menlo, Consolas, monospace; word-break: break-all; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; margin-bottom: 10px; }
+.card-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.info-grid.flat { border: none; padding: 0; background: none; }
+.tablewrap { overflow-x: auto; }
+.yaml { background: #0a0d11; color: #c9d1d9; border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; overflow: auto; margin: 0; }
+details pre { margin: 6px 0 0; white-space: pre-wrap; }
+/* Terminál */
+.term-bar label { color: var(--muted); font-size: 13px; }
+.term-font input { vertical-align: middle; width: 120px; }
+.term { height: calc(100vh - 210px); min-height: 240px; background: #000; border: 1px solid var(--border); border-radius: 8px; padding: 6px; overflow: hidden; }
+@media (max-width: 700px) {
+  .info-grid { grid-template-columns: 1fr; }
+  .info-grid dt { margin-top: 6px; }
+  .term { height: calc(100vh - 300px); }
+}

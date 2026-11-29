@@ -15,6 +15,8 @@ Kis webes felület Kubernetes POD-ok kezelésére (Go + client-go, beágyazott s
 - Workload nézet: a hozzá tartozó POD-ok (label selector alapján), POD törlése, Terminating POD-nál force törlés
 - POD státusz (`kubectl get pods`-szal azonos STATUS logika), Ready, restartok, kor, node, IP, konténerállapotok
 - Logok: konténerválasztó, tail, follow (élő stream), előző konténer (`--previous`), időbélyeg, szűrés, letöltés
+- **Pod részletek**: a pod nevére kattintva `kubectl describe pod` jellegű nézet (áttekintés, label/annotáció, conditionök, konténerenként állapot/probe/erőforrás/env/mount, volume-ok, ütemezés, események) és **YAML** fül
+- **Terminal** (opt-in, alapból kikapcsolva): interaktív shell egy konténerben (`kubectl exec -it`), betűméret-csúszkával, kijelöléskor másolással és jobb gombos beillesztéssel. Lásd [A terminál bekapcsolása](#a-terminál-bekapcsolása)
 - Auto-frissítés 5 másodpercenként
 
 A Deploymentet/STS-t/DS-t az app nem törli. Módosítás csak kettő van: a Scale to 0/1 (csak Deployment, a scale subresource-on át), és a rollout restart, ami
@@ -65,11 +67,40 @@ kubectl -n pod-manager create secret generic pod-manager-auth --from-file=auth
 ## Biztonság
 
 - Az alkalmazás **nem** hitelesít, ezt az Ingress végzi. A Service-t ne tedd ki máshogy (NodePort/LoadBalancer)!
-- RBAC (ClusterRole): `namespaces` get/list; `pods` get/list/delete; `pods/log` get;
+- RBAC (ClusterRole): `namespaces` get/list; `pods` get/list/delete; `pods/log` get; `events` list (pod részletek); `pods/exec` create/get (**opcionális**, csak a `deploy/01b-rbac-exec.yaml`-ban);
   `deployments/statefulsets/daemonsets` get/list/patch; `deployments/scale` patch. Ha csak bizonyos namespace-ekhez kell hozzáférés,
   a namespace-listához tartsd meg a ClusterRole-t, a többi jogot pedig Role/RoleBinding párokkal add meg namespace-enként.
 - CSRF védelem: minden módosító kérés csak `X-Requested-With: pod-manager` fejléccel megy át.
 - A módosító műveletek JSON formátumban a stdout-ra logolódnak.
+
+### A terminál bekapcsolása
+
+> **Figyelem:** aki eléri a felületet, az a cluster **bármely podjában** parancsot futtathat. Csak akkor kapcsold be,
+> ha ezt vállalod, és az Ingress hitelesítése legyen erős.
+
+Alapból ki van kapcsolva. Bekapcsolás:
+
+1. Extra RBAC: `kubectl apply -f deploy/01b-rbac-exec.yaml` (vagy namespace-enként Role/RoleBinding a `pods/exec`-re).
+2. `ENABLE_EXEC=true` a Deploymenten (lásd a kikommentezett env-t a `deploy/02-deployment.yaml`-ban).
+
+| Változó | Alapérték | Jelentés |
+|---|---|---|
+| `ENABLE_EXEC` | `false` | Bekapcsolja a terminál végpontot és a Terminal gombokat |
+| `EXEC_MAX_SESSIONS` | `20` | Egyidejű terminál sessionök maximuma |
+| `EXEC_IDLE_TIMEOUT` | `30m` | Ennyi bemenet nélküli idő után a session lezárul (`0` = soha) |
+
+Védelem: a WebSocket kézfogásnak a `Host`-tal (vagy `X-Forwarded-Host`-tal) egyező `Origin` fejlécet kell hordoznia,
+mert a böngésző a basic auth-ot a WebSocket kérésekhez is elküldi, egyedi CSRF fejlécet viszont nem lehet rátenni.
+A shell csak whitelistelt lehet (`auto`, `bash`, `sh`), a kliens nem adhat meg parancsot. A konténernek a pod
+specből kell kikerülnie, és a pod legyen Running. Auditálva csak a session indulása és vége van (pod, konténer,
+távoli cím, időtartam, exit code), a begépelt szöveg és a kimenet soha.
+
+A terminál saját route-on nyílik (`#/ns/{ns}/pod/{pod}/terminal`), így új fülön is megnyitható. Kijelöléskor a szöveg a
+vágólapra kerül, jobb gomb beilleszt (Ctrl+Shift+V is működik), Ctrl+egérgörgő a betűméretet állítja. A Ctrl+C a shellnek
+megy. Shell nélküli (distroless) konténernél `No shell in container` üzenet jelenik meg.
+
+A HAProxy WebSocketnél a `timeout tunnel`-t használja, ezért valószínűleg a `haproxy.org/timeout-tunnel` is kell
+(kikommentezve a `deploy/05-ingress.yaml`-ban). Valós clusteren még nincs ellenőrizve.
 
 ## Helyi futtatás
 

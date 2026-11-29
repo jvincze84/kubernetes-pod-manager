@@ -6,6 +6,8 @@ resources:
   - 02-deployment.yaml
   - 03-service.yaml
   - 05-ingress.yaml
+# Opcionális terminál (pod exec), lásd README "Enabling the terminal":
+#   - 01b-rbac-exec.yaml   (és ENABLE_EXEC=true a deploymentben)
 # Az auth secret szándékosan nincs itt – külön hozd létre (lásd README).
 # images:
 #   - name: registry.example.com/pod-manager

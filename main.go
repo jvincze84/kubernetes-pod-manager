@@ -4,6 +4,8 @@
 //   - namespace-ek listázása
 //   - Deployment / StatefulSet / DaemonSet listázása, rollout restart
 //   - POD-ok listázása, státusza, törlése, logjainak megtekintése
+//   - POD részletek (describe), YAML
+//   - opcionális terminál a konténerekben (ENABLE_EXEC=true), lásd exec.go
 //
 // Hitelesítés: az Ingress (HAProxy basic auth) végzi, az alkalmazás nem.
 package main
@@ -47,7 +49,10 @@ const (
 )
 
 type server struct {
-	cs kubernetes.Interface
+	cs       kubernetes.Interface
+	cfg      *rest.Config
+	exec     execConfig
+	sessions execSessions
 }
 
 func main() {
@@ -64,16 +69,20 @@ func main() {
 		slog.Error("kubernetes client", "err", err)
 		os.Exit(1)
 	}
-	s := &server{cs: cs}
+	s := &server{cs: cs, cfg: cfg, exec: loadExecConfig()}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") })
+	mux.HandleFunc("GET /api/config", s.getConfig)
 	mux.HandleFunc("GET /api/namespaces", s.listNamespaces)
 	mux.HandleFunc("GET /api/namespaces/{ns}/pods", s.listPods)
 	mux.HandleFunc("DELETE /api/namespaces/{ns}/pods", s.deleteAllPods)
 	mux.HandleFunc("POST /api/namespaces/{ns}/clean-completed", s.cleanCompletedPods)
 	mux.HandleFunc("DELETE /api/namespaces/{ns}/pods/{pod}", s.deletePod)
+	mux.HandleFunc("GET /api/namespaces/{ns}/pods/{pod}", s.getPodDetail)
+	mux.HandleFunc("GET /api/namespaces/{ns}/pods/{pod}/yaml", s.getPodYAML)
 	mux.HandleFunc("GET /api/namespaces/{ns}/pods/{pod}/logs", s.podLogs)
+	mux.HandleFunc("GET /api/namespaces/{ns}/pods/{pod}/exec", s.execPod)
 	mux.HandleFunc("GET /api/namespaces/{ns}/workloads", s.listWorkloads)
 	mux.HandleFunc("GET /api/namespaces/{ns}/workloads/{kind}/{name}", s.getWorkload)
 	mux.HandleFunc("DELETE /api/namespaces/{ns}/workloads/{kind}/{name}/pods", s.deleteWorkloadPods)
@@ -104,6 +113,7 @@ func main() {
 	shCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shCtx)
+	s.sessions.closeAll() // a hijackelt (WebSocket) kapcsolatokat a Shutdown nem zárja le
 }
 
 func loadConfig() (*rest.Config, error) {
@@ -113,6 +123,17 @@ func loadConfig() (*rest.Config, error) {
 	// Helyi fejlesztéshez: ~/.kube/config vagy KUBECONFIG
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
+}
+
+func loadExecConfig() execConfig {
+	c := execConfig{Enabled: os.Getenv("ENABLE_EXEC") == "true", MaxSessions: 20, IdleTimeout: 30 * time.Minute}
+	if n, err := strconv.Atoi(os.Getenv("EXEC_MAX_SESSIONS")); err == nil && n > 0 {
+		c.MaxSessions = n
+	}
+	if d, err := time.ParseDuration(os.Getenv("EXEC_IDLE_TIMEOUT")); err == nil && d >= 0 {
+		c.IdleTimeout = d // 0 = nincs idle timeout
+	}
+	return c
 }
 
 func envOr(k, def string) string {

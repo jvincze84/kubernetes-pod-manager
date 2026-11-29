@@ -8,7 +8,7 @@ IMAGE="${1:-pod-manager:dev}"
 PORT="${PORT:-18080}"
 NAME="pod-manager-smoke-$$"
 TMP="$(mktemp -d)"
-trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
+trap 'docker rm -f "$NAME" "$NAME-exec" >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
 
 cat > "$TMP/kubeconfig" <<'KC'
 apiVersion: v1
@@ -43,6 +43,27 @@ check "delete-all needs confirm"   400 -X DELETE -H "$H" "$BASE/api/namespaces/x
 check "bad workload kind"          400 -X POST -H "$H" "$BASE/api/namespaces/x/workloads/foo/y/restart"
 check "scale only 0/1"             400 -X POST -H "$H" "$BASE/api/namespaces/x/workloads/deployment/y/scale?replicas=5"
 check "scale only deployments"     405 -X POST -H "$H" "$BASE/api/namespaces/x/workloads/statefulset/y/scale?replicas=0"
+
+check "pod detail reaches k8s"     500 "$BASE/api/namespaces/x/pods/y"
+check "pod yaml reaches k8s"       500 "$BASE/api/namespaces/x/pods/y/yaml"
+check "config"                     200 "$BASE/api/config"
+if [[ "$(curl -s "$BASE/api/config")" != *'"exec":false'* ]]; then echo "FAIL config: exec should be false"; fail=1; fi
+WS=(-m 5 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
+check "exec disabled by default"   404 "${WS[@]}" -H "Origin: $BASE" "$BASE/api/namespaces/x/pods/y/exec"
+
+# --- exec bekapcsolva (második példány) ---
+EPORT=$((PORT + 1)); EBASE="http://localhost:$EPORT"
+docker run -d --name "$NAME-exec" -p "$EPORT:8080" -v "$TMP/kubeconfig:/kc:ro" -e KUBECONFIG=/kc -e ENABLE_EXEC=true "$IMAGE" >/dev/null
+for _ in $(seq 1 30); do curl -sf "$EBASE/healthz" >/dev/null && break; sleep 0.2; done
+EX="$EBASE/api/namespaces/x/pods/y/exec"
+if [[ "$(curl -s "$EBASE/api/config")" != *'"exec":true'* ]]; then echo "FAIL config: exec should be true"; fail=1; fi
+check "exec: no Origin"            403 "${WS[@]}" "$EX"
+check "exec: foreign Origin"       403 "${WS[@]}" -H "Origin: https://evil.example" "$EX"
+check "exec: Origin = X-Fwd-Host"  500 "${WS[@]}" -H "Origin: https://pm.example" -H "X-Forwarded-Host: pm.example" "$EX"
+check "exec: bad shell"            400 "${WS[@]}" -H "Origin: $EBASE" "$EX?shell=zsh"
+check "exec: bad shell (no WS)"    400 "$EX?shell=zsh"
+check "exec: reaches k8s client"   500 "${WS[@]}" -H "Origin: $EBASE" "$EX"
+if docker logs "$NAME-exec" 2>&1 | grep -qi panic; then echo "FAIL panic in exec logs"; fail=1; fi
 
 if docker logs "$NAME" 2>&1 | grep -qi panic; then echo "FAIL panic in logs"; fail=1; fi
 exit "$fail"

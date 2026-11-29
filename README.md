@@ -20,6 +20,10 @@ frontend embedded into a single binary. The image is about 44 MB, distroless, an
   restarts, age, node, IP and per-container state
 - **Logs**: container picker, tail size, follow (live stream), previous container (`--previous`),
   timestamps, client-side filter and download
+- **Pod details**: click a pod name for a `kubectl describe pod`-style view (overview, labels, annotations,
+  conditions, per-container state/probes/resources/env/mounts, volumes, scheduling, events) and a **YAML** tab
+- **Terminal** (opt-in, off by default): an interactive shell in a container (`kubectl exec -it`) with a font-size
+  slider, copy-on-select and right-click paste. See [Enabling the terminal](#enabling-the-terminal)
 - Auto-refresh every 5 seconds
 - Installable as a **PWA** (see below)
 
@@ -90,6 +94,8 @@ and the PWA cannot be installed.
   - `namespaces`: get, list
   - `pods`: get, list, delete
   - `pods/log`: get
+  - `events`: list (pod details)
+  - `pods/exec`: create, get (**optional**, only in `deploy/01b-rbac-exec.yaml`)
   - `deployments`, `statefulsets`, `daemonsets`: get, list, patch
   - `deployments/scale`: patch
 
@@ -99,6 +105,37 @@ and the PWA cannot be installed.
   Browsers send basic-auth credentials automatically, and a cross-site page cannot set a custom header.
 - The UI uses a strict Content-Security-Policy with no inline scripts.
 - Mutating actions are logged to stdout as JSON.
+
+### Enabling the terminal
+
+> **Warning:** anyone who can reach the UI can run commands in **any pod of the cluster**. Enable it only
+> if you accept that, and keep the Ingress authentication strong.
+
+The terminal is off by default. To turn it on:
+
+1. Apply the extra RBAC: `kubectl apply -f deploy/01b-rbac-exec.yaml` (or grant `pods/exec` per namespace
+   with a Role/RoleBinding instead).
+2. Set `ENABLE_EXEC=true` on the Deployment (see the commented env in `deploy/02-deployment.yaml`).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ENABLE_EXEC` | `false` | Enables the terminal endpoint and the Terminal buttons |
+| `EXEC_MAX_SESSIONS` | `20` | Maximum concurrent terminal sessions |
+| `EXEC_IDLE_TIMEOUT` | `30m` | Close a session after this long without input (`0` = never) |
+
+Protections: the WebSocket handshake must carry an `Origin` that matches the `Host` (or `X-Forwarded-Host`),
+because browsers send basic-auth credentials on WebSocket requests and a custom CSRF header cannot be set
+there. The shell is a whitelist (`auto`, `bash`, `sh`), never a client-supplied command. The container must
+belong to the pod spec and the pod must be Running. Only session start and end are audit-logged (user,
+pod, container, remote address, duration, exit code), never the typed input or the output.
+
+The terminal opens in its own route (`#/ns/{ns}/pod/{pod}/terminal`), so it can be opened in a new tab.
+Selecting text copies it to the clipboard, right-click pastes (Ctrl+Shift+V also works), and Ctrl+mouse-wheel
+changes the font size. Ctrl+C goes to the shell. Containers without a shell (distroless) show
+`No shell in container`.
+
+HAProxy uses `timeout tunnel` for WebSockets, so you probably need `haproxy.org/timeout-tunnel` too (commented
+in `deploy/05-ingress.yaml`). This has not been verified on a real cluster.
 
 ## Install on a phone (PWA)
 
@@ -127,9 +164,12 @@ scripts/smoke-test.sh    # smoke test only. It needs no cluster: the image runs 
 
 ```
 main.go            backend: HTTP API, Kubernetes calls, pod status logic
+detail.go          pod details (describe-like JSON) and pod YAML
+exec.go            optional terminal: WebSocket <-> pod exec
 web/               frontend embedded via go:embed (index.html, app.js, style.css, PWA manifest, icons)
+web/vendor/xterm   vendored xterm.js (MIT), fetched by scripts/vendor-xterm.sh
 deploy/            Kubernetes manifests + kustomization.yaml
-scripts/           check.sh, smoke-test.sh
+scripts/           check.sh, smoke-test.sh, vendor-xterm.sh
 Dockerfile         multi-stage build -> distroless static image
 ```
 
@@ -145,6 +185,10 @@ Every mutating request requires the `X-Requested-With: pod-manager` header.
 | DELETE | `/api/namespaces/{ns}/pods?confirm={ns}` | Delete all pods in a namespace |
 | POST | `/api/namespaces/{ns}/clean-completed` | Delete Completed (`Succeeded`) pods |
 | DELETE | `/api/namespaces/{ns}/pods/{pod}[?force=true]` | Delete one pod (`force` = grace period 0) |
+| GET | `/api/config` | Feature flags for the frontend (`{"exec": bool}`) |
+| GET | `/api/namespaces/{ns}/pods/{pod}` | Pod details (describe-like) including events |
+| GET | `/api/namespaces/{ns}/pods/{pod}/yaml` | Pod manifest as YAML, without `managedFields` |
+| GET | `/api/namespaces/{ns}/pods/{pod}/exec` | Terminal (WebSocket upgrade, only with `ENABLE_EXEC=true`). Query: `container`, `shell=auto\|bash\|sh`. Without an upgrade it only validates and returns `{"ok":true}` |
 | GET | `/api/namespaces/{ns}/pods/{pod}/logs` | Logs. Query: `container`, `tail`, `follow`, `previous`, `timestamps`, `download` |
 | GET | `/api/namespaces/{ns}/workloads` | Deployments, StatefulSets, DaemonSets |
 | GET | `/api/namespaces/{ns}/workloads/{kind}/{name}` | Workload details and its pods |
