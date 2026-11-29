@@ -885,6 +885,22 @@ $('#logClose').addEventListener('click', closeLogs);
 $('#logModal').addEventListener('click', (e) => { if (e.target.id === 'logModal') closeLogs(); });
 ['#logContainer', '#logTail', '#logFollow', '#logPrevious', '#logTimestamps'].forEach((s) =>
   $(s).addEventListener('change', loadLogs));
+// Betűméret (külön tárolva a terminálétól és a YAML-étól)
+function setLogFont(v) {
+  v = Math.min(24, Math.max(10, v));
+  $('#logFont').value = v;
+  $('#logFontVal').textContent = v + 'px';
+  $('#logOutput').style.fontSize = v + 'px';
+  localStorage.setItem('logFontSize', v);
+}
+const savedLogFont = parseInt(localStorage.getItem('logFontSize'), 10);
+setLogFont(savedLogFont >= 10 && savedLogFont <= 24 ? savedLogFont : 13);
+$('#logFont').addEventListener('input', (e) => setLogFont(parseInt(e.target.value, 10)));
+$('#logOutput').addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  setLogFont(parseInt($('#logFont').value, 10) + (e.deltaY < 0 ? 1 : -1));
+}, { passive: false });
 $('#logReload').addEventListener('click', loadLogs);
 $('#logFilter').addEventListener('input', renderLog);
 $('#logWrap').addEventListener('change', (e) => $('#logOutput').classList.toggle('wrap', e.target.checked));
