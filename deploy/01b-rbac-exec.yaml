@@ -1,0 +1,25 @@
+# OPCIONÁLIS: terminál (pod exec). Csak az ENABLE_EXEC=true beállítással együtt van értelme.
+# FIGYELEM: aki eléri a felületet, a cluster bármely podjában parancsot futtathat.
+# Szűkítés: ClusterRole/ClusterRoleBinding helyett Role/RoleBinding csak a kívánt namespace-ekben.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: pod-manager-exec
+rules:
+  # A WebSocket executor GET-tel, az SPDY POST-tal (create) nyit: verziófüggő, mindkettő kell.
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create", "get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: pod-manager-exec
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: pod-manager-exec
+subjects:
+  - kind: ServiceAccount
+    name: pod-manager
+    namespace: pod-manager

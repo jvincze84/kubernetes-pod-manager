@@ -46,6 +46,7 @@
         <label><input type="checkbox" id="logPrevious"> Previous container</label>
         <label><input type="checkbox" id="logTimestamps"> Timestamps</label>
         <label><input type="checkbox" id="logWrap" checked> Wrap lines</label>
+        <label class="term-font">Font <input type="range" id="logFont" min="10" max="24" step="1" value="15"> <span id="logFontVal">15px</span></label>
         <input type="search" id="logFilter" placeholder="Filter log…">
         <button class="btn" id="logReload">Reload</button>
         <a class="btn" id="logDownload" href="#">Download</a>
@@ -60,6 +61,7 @@
       <div class="modal-head"><strong id="confirmTitle">Confirm</strong></div>
       <div class="confirm-body">
         <p id="confirmText"></p>
+        <pre id="confirmList" class="confirm-list hidden"></pre>
         <div id="confirmTypeWrap" class="hidden">
           <p>Type this to confirm: <code id="confirmExpected"></code></p>
           <input type="text" id="confirmInput" autocomplete="off">

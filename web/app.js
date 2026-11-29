@@ -8,12 +8,15 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const enc = encodeURIComponent;
 
+let config = { exec: false }; // feature flagek a szervertől (/api/config)
+
 const KIND_LABEL = { deployment: 'Deployment', statefulset: 'StatefulSet', daemonset: 'DaemonSet' };
 
-async function api(method, path, { raw = false, signal } = {}) {
+async function api(method, path, { raw = false, signal, body } = {}) {
   const headers = {};
   if (method !== 'GET') headers['X-Requested-With'] = 'pod-manager';
-  const res = await fetch('api/' + path, { method, headers, signal, cache: 'no-store' });
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch('api/' + path, { method, headers, signal, cache: 'no-store', body: body === undefined ? undefined : JSON.stringify(body) });
   if (!res.ok) {
     let msg = res.status + ' ' + res.statusText;
     try { const j = await res.json(); if (j.error) msg = j.error; } catch { /* nem JSON */ }
@@ -70,11 +73,13 @@ function setCrumbs(parts) {
 }
 
 // ---------- megerősítő ablak ----------
-function confirmDialog({ title = 'Confirm', text, typeToConfirm = null, okLabel = 'Yes' }) {
+function confirmDialog({ title = 'Confirm', text, typeToConfirm = null, okLabel = 'Yes', list = '' }) {
   return new Promise((resolve) => {
     const modal = $('#confirmModal'), input = $('#confirmInput'), ok = $('#confirmOk');
     $('#confirmTitle').textContent = title;
     $('#confirmText').textContent = text;
+    $('#confirmList').textContent = list;
+    $('#confirmList').classList.toggle('hidden', !list);
     ok.textContent = okLabel;
     $('#confirmTypeWrap').classList.toggle('hidden', !typeToConfirm);
     $('#confirmExpected').textContent = typeToConfirm || '';
@@ -115,7 +120,7 @@ function podTable(ns, pods, { showOwner = false, filter = '' } = {}) {
     const dots = p.containers.map((c) =>
       `<span class="cdot" style="background:${containerColor(c)}" title="${esc((c.init ? 'init: ' : '') + c.name + ' – ' + c.state + (c.restarts ? ', restart: ' + c.restarts : ''))}"></span>`).join('');
     return `<tr>
-      <td><span class="mono">${esc(p.name)}</span><div class="containers">${dots}</div></td>
+      <td><a class="mono" href="#/ns/${enc(ns)}/pod/${enc(p.name)}">${esc(p.name)}</a><div class="containers">${dots}</div></td>
       <td><span class="badge ${statusClass(p)}">${esc(p.status)}</span></td>
       <td>${esc(p.ready)}</td>
       <td>${p.restarts ? `<span style="color:var(--yellow)">${p.restarts}</span>` : 0}</td>
@@ -125,6 +130,7 @@ function podTable(ns, pods, { showOwner = false, filter = '' } = {}) {
       <td class="small mono">${esc(p.ip || '-')}</td>
       <td class="actions">
         <button class="btn sm" data-act="logs" data-pod="${esc(p.name)}">Logs</button>
+        ${config.exec && p.phase === 'Running' && p.status !== 'Terminating' ? `<a class="btn sm" href="${termHref(ns, p.name)}">Terminal</a>` : ''}
         ${p.status === 'Terminating' ? `<button class="btn sm warn" data-act="force-delete" data-pod="${esc(p.name)}">Force delete</button>` : ''}
         <button class="btn sm danger" data-act="delete-pod" data-pod="${esc(p.name)}">Delete</button>
       </td></tr>`;
@@ -133,6 +139,26 @@ function podTable(ns, pods, { showOwner = false, filter = '' } = {}) {
     <th>Name</th><th>Status</th><th>Ready</th><th>Restarts</th><th>Age</th>
     ${showOwner ? '<th>Owner</th>' : ''}<th>Node</th><th>IP</th><th></th>
   </tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+const termHref = (ns, pod) => `#/ns/${enc(ns)}/pod/${enc(pod)}/terminal`;
+
+// Vágólapra másolás. A navigator.clipboard secure contextet (HTTPS) igényel, http-n textarea fallback.
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { /* nincs jogosultság */ }
+    ta.remove();
+    return ok;
+  }
 }
 
 // POD táblában lévő gombok kezelése
@@ -168,6 +194,7 @@ function viewNamespaces() {
   app.innerHTML = `
     <h2>Namespaces</h2>
     <div class="sub">Start typing a namespace name. Press Enter to open the first match.</div>
+    <div class="toolbar"><button class="btn warn" id="cleanAll" title="Delete all Completed (Succeeded) pods in every namespace. Shows the list first.">Clean all completed pods (all namespaces)</button></div>
     <input type="search" id="nsSearch" class="search-big" placeholder="Search namespaces…" value="${esc(saved)}" autofocus>
     <label class="ns-opt"><input type="checkbox" id="nsUnhealthy"${sessionStorage.getItem('nsUnhealthy') === '1' ? ' checked' : ''}> Only namespaces with unhealthy pods <span class="muted">(a pod is not Running, or not all of its containers are ready)</span></label>
     <div class="ns-legend muted">Counters: <span class="c-green">running</span> / <span class="c-yellow">pending</span> (not started yet; <span class="c-red">red&nbsp;!</span> = pending for over 5 min) / <span class="c-red">failing</span> (error states, e.g. CrashLoopBackOff). Completed pods are not counted.</div>
@@ -198,6 +225,26 @@ function viewNamespaces() {
       const items = render();
       if (items.length) location.hash = '#/ns/' + enc(items[0].name);
     }
+  });
+  $('#cleanAll').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    runAction(btn, async () => {
+      const pods = await api('GET', 'completed-pods'); // előnézet, semmit nem töröl
+      if (!pods.length) { toast('There are no Completed pods in the cluster'); return; }
+      const byNs = {};
+      pods.forEach((p) => { (byNs[p.namespace] ||= []).push(p.name); });
+      const list = Object.entries(byNs).map(([ns, names]) => `${ns} (${names.length})\n` + names.map((n) => '  ' + n).join('\n')).join('\n\n');
+      const ok = await confirmDialog({
+        title: 'Delete all Completed pods',
+        text: `${pods.length} Completed (Succeeded) pod(s) in ${Object.keys(byNs).length} namespace(s) will be deleted. Only the pods listed below are deleted.`,
+        okLabel: `Delete ${pods.length} pods`,
+        list,
+      });
+      if (!ok) return;
+      const res = await api('POST', 'clean-completed?confirm=all-namespaces', { body: { pods } });
+      deleteSummary(res);
+      await current.load();
+    });
   });
   search.focus();
   search.setSelectionRange(search.value.length, search.value.length);
@@ -386,6 +433,370 @@ function viewWorkload(ns, kind, name) {
   return { load };
 }
 
+// ---------- pod részletek ----------
+const fmtTime = (t) => (t ? new Date(t).toLocaleString() : '-');
+const kvRows = (obj) => Object.entries(obj || {}).sort(([a], [b]) => a.localeCompare(b));
+const chips = (obj) => kvRows(obj).map(([k, v]) => `<span class="chip" title="${esc(k)}=${esc(v)}">${esc(k)}=${esc(v)}</span>`).join('') || '<span class="muted">-</span>';
+const listOrDash = (a) => (a && a.length ? a.map(esc).join('<br>') : '<span class="muted">-</span>');
+
+function stateBadge(st) {
+  const txt = st.state + (st.reason ? ` (${st.reason})` : '');
+  const cls = st.state === 'Running' ? 'b-green'
+    : st.state === 'Terminated' ? (st.exitCode === 0 ? 'b-gray' : 'b-red')
+    : /Err|BackOff|Fail|Invalid/i.test(st.reason || '') ? 'b-red' : 'b-yellow';
+  return `<span class="badge ${cls}">${esc(txt)}</span>`;
+}
+
+function stateDetail(st) {
+  const bits = [];
+  if (st.started) bits.push('started ' + fmtTime(st.started));
+  if (st.finished) bits.push('finished ' + fmtTime(st.finished));
+  if (st.exitCode != null) bits.push('exit code ' + st.exitCode);
+  if (st.signal) bits.push('signal ' + st.signal);
+  if (st.message) bits.push(st.message);
+  return bits.map(esc).join(' · ');
+}
+
+function containerCard(c) {
+  const row = (k, v) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : '');
+  const kinds = { init: 'init', ephemeral: 'ephemeral' };
+  const res = (list) => list.map((r) => `${esc(r.key)}: ${esc(r.value)}`).join(', ');
+  return `<div class="card">
+    <div class="card-head"><strong>${esc(c.name)}</strong>
+      ${kinds[c.kind] ? `<span class="badge b-blue kind">${kinds[c.kind]}${c.sidecar ? ' · sidecar' : ''}</span>` : ''}
+      ${stateBadge(c.state)}
+      ${c.ready ? '<span class="badge b-green">ready</span>' : '<span class="badge b-gray">not ready</span>'}
+      ${c.restarts ? `<span class="badge b-yellow">restarts: ${c.restarts}</span>` : ''}</div>
+    <dl class="info-grid flat">
+      ${row('Image', `<span class="mono small">${esc(c.image)}</span>`)}
+      ${row('Image ID', c.imageID && `<span class="mono small">${esc(c.imageID)}</span>`)}
+      ${row('Container ID', c.containerID && `<span class="mono small">${esc(c.containerID)}</span>`)}
+      ${row('State', stateDetail(c.state))}
+      ${row('Last state', c.lastState && stateBadge(c.lastState) + ' ' + stateDetail(c.lastState))}
+      ${row('Ports', c.ports && c.ports.map(esc).join(', '))}
+      ${row('Command', c.command && `<span class="mono small">${esc(c.command.join(' '))}</span>`)}
+      ${row('Args', c.args && `<span class="mono small">${esc(c.args.join(' '))}</span>`)}
+      ${row('Requests', c.requests && res(c.requests))}
+      ${row('Limits', c.limits && res(c.limits))}
+      ${row('Liveness', c.liveness && `<span class="mono small">${esc(c.liveness)}</span>`)}
+      ${row('Readiness', c.readiness && `<span class="mono small">${esc(c.readiness)}</span>`)}
+      ${row('Startup', c.startup && `<span class="mono small">${esc(c.startup)}</span>`)}
+      ${row('Env from', c.envFrom && c.envFrom.map(esc).join('<br>'))}
+      ${row('Environment', c.env && `<div class="mono small">${c.env.map((e) => `${esc(e.key)}=${esc(e.value)}`).join('<br>')}</div>`)}
+      ${row('Mounts', c.mounts && `<div class="mono small">${c.mounts.map(esc).join('<br>')}</div>`)}
+    </dl></div>`;
+}
+
+function podDetailHtml(d) {
+  const o = d.owner;
+  const ownerHtml = !o ? '<span class="muted">-</span>'
+    : o.workloadKind ? `${esc(o.kind)}/${esc(o.name)} → <a href="#/ns/${enc(d.namespace)}/${enc(o.workloadKind)}/${enc(o.workloadName)}">${esc(KIND_LABEL[o.workloadKind])} ${esc(o.workloadName)}</a>`
+    : `${esc(o.kind)}/${esc(o.name)}`;
+  const pod = { status: d.status, ready: d.ready };
+  const conds = d.conditions.length ? `<table><thead><tr><th>Type</th><th>Status</th><th>Last transition</th><th>Reason</th><th>Message</th></tr></thead><tbody>${d.conditions.map((c) =>
+    `<tr><td>${esc(c.type)}</td><td><span class="badge ${c.status === 'True' ? 'b-green' : 'b-yellow'}">${esc(c.status)}</span></td><td title="${esc(c.changed)}">${age(c.changed)}</td><td>${esc(c.reason)}</td><td class="small">${esc(c.message)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No conditions</div>';
+  const vols = d.volumes.length ? `<table><thead><tr><th>Name</th><th>Type</th><th>Source</th></tr></thead><tbody>${d.volumes.map((v) =>
+    `<tr><td>${esc(v.name)}</td><td>${esc(v.type)}</td><td class="mono small">${esc(v.source)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No volumes</div>';
+  let events = '<div class="empty">No events</div>';
+  if (d.eventsError) events = `<div class="empty">Events unavailable: ${esc(d.eventsError)}</div>`;
+  else if (d.events.length) events = `<table><thead><tr><th>Type</th><th>Reason</th><th>Age</th><th>From</th><th>Message</th></tr></thead><tbody>${d.events.map((e) =>
+    `<tr><td><span class="badge ${e.type === 'Warning' ? 'b-yellow' : 'b-gray'}">${esc(e.type)}</span></td><td>${esc(e.reason)}</td><td title="${esc(e.time)}">${age(e.time)}${e.count > 1 ? ` <span class="muted">(x${e.count})</span>` : ''}</td><td class="small">${esc(e.from)}</td><td class="small">${esc(e.message)}</td></tr>`).join('')}</tbody></table>`;
+
+  return `
+    <dl class="info-grid">
+      <dt>Status</dt><dd><span class="badge ${statusClass(pod)}">${esc(d.status)}</span> <span class="muted small">phase ${esc(d.phase)}, ready ${esc(d.ready)}</span>${d.reason ? ` <span class="small">${esc(d.reason)}: ${esc(d.message)}</span>` : ''}</dd>
+      <dt>Namespace</dt><dd>${esc(d.namespace)}</dd>
+      <dt>UID</dt><dd class="mono small">${esc(d.uid)}</dd>
+      <dt>Node</dt><dd>${esc(d.node || '-')} <span class="muted small">${esc(d.hostIP || '')}</span></dd>
+      <dt>Pod IP</dt><dd class="mono small">${d.ips.length ? d.ips.map(esc).join(', ') : '-'}</dd>
+      <dt>Controlled by</dt><dd>${ownerHtml}</dd>
+      <dt>Created</dt><dd>${fmtTime(d.created)} <span class="muted">(${age(d.created)} ago)</span></dd>
+      <dt>Started</dt><dd>${fmtTime(d.startTime)}</dd>
+      ${d.deleted ? `<dt>Deleting since</dt><dd>${fmtTime(d.deleted)}</dd>` : ''}
+      <dt>QoS class</dt><dd>${esc(d.qos)}</dd>
+      <dt>Service account</dt><dd>${esc(d.serviceAccount)}</dd>
+      <dt>Priority</dt><dd>${esc(d.priorityClass || '-')}${d.priority != null ? ` (${d.priority})` : ''}</dd>
+      <dt>Restart policy</dt><dd>${esc(d.restartPolicy)}</dd>
+      <dt>Grace period</dt><dd>${d.gracePeriod != null ? d.gracePeriod + 's' : '-'}</dd>
+    </dl>
+    <h3>Labels</h3><div class="chips">${chips(d.labels)}</div>
+    <h3>Annotations</h3><div class="chips">${chips(d.annotations)}</div>
+    <h3>Conditions</h3><div class="tablewrap">${conds}</div>
+    <h3>Containers</h3>${d.containers.map(containerCard).join('')}
+    <h3>Volumes</h3><div class="tablewrap">${vols}</div>
+    <h3>Scheduling</h3>
+    <dl class="info-grid">
+      <dt>Node selector</dt><dd>${chips(d.nodeSelector)}</dd>
+      <dt>Tolerations</dt><dd class="mono small">${listOrDash(d.tolerations)}</dd>
+      ${d.affinity ? `<dt>Affinity</dt><dd><details><summary class="muted">show</summary><pre class="mono small">${esc(JSON.stringify(d.affinity, null, 2))}</pre></details></dd>` : ''}
+    </dl>
+    <h3>Events</h3><div class="tablewrap">${events}</div>`;
+}
+
+// Egyszerű YAML szintaxiskiemelés (nincs külső függőség). Minden darab esc()-en megy át.
+function highlightYaml(text) {
+  const span = (cls, t) => `<span class="y-${cls}">${esc(t)}</span>`;
+  const value = (v) => {
+    if (!v) return '';
+    if (v.startsWith('#')) return span('comment', v);
+    if (/^(true|false|null|~)$/i.test(v)) return span('bool', v);
+    if (/^-?\d+(\.\d+)?$/.test(v)) return span('num', v);
+    if (/^[|>][+-]?\d*$/.test(v)) return span('punct', v);
+    return span('str', v);
+  };
+  const keyLine = /^(\s*(?:-\s+)*)("[^"]*"|'[^']*'|[^\s#:'"-][^:]*?|-[^\s:][^:]*?)(:)(\s+(.*))?$/;
+  return text.split('\n').map((line) => {
+    const m = keyLine.exec(line);
+    if (m) return esc(m[1]) + span('key', m[2]) + span('punct', ':') + (m[4] ? esc(m[4].slice(0, m[4].length - m[5].length)) + value(m[5]) : '');
+    const l = /^(\s*-\s+)(.*)$/.exec(line);
+    if (l) return span('punct', l[1]) + value(l[2]);
+    return value(line.trim()) ? esc(line.match(/^\s*/)[0]) + value(line.trim()) : esc(line);
+  }).join('\n');
+}
+
+function viewPod(ns, name) {
+  setCrumbs([{ label: ns, href: `#/ns/${enc(ns)}/pods` }, { label: 'pod' }, { label: name }]);
+  let tab = 'details', detail = null, yamlText = null;
+  app.innerHTML = `
+    <h2>${esc(name)}</h2>
+    <div class="toolbar">
+      <button class="btn" id="pdLogs">Logs</button>
+      <a class="btn hidden" id="pdTerm" href="${termHref(ns, name)}">Terminal</a>
+      <button class="btn danger" id="pdDelete">Delete</button>
+      <span class="spacer"></span>
+    </div>
+    <div class="tabs">
+      <a class="tab active" data-tab="details">Details</a>
+      <a class="tab" data-tab="yaml">YAML</a>
+    </div>
+    <div id="podBody"><div class="empty">Loading…</div></div>
+    <div id="podYaml" class="hidden">
+      <div class="toolbar">
+        <button class="btn sm" id="yamlCopy">Copy</button>
+        <label class="term-font muted small">Font <input type="range" id="yamlFont" min="10" max="24" step="1"> <span id="yamlFontVal"></span></label>
+      </div>
+      <pre id="yamlOut" class="yaml mono"></pre>
+    </div>`;
+  const body = $('#podBody');
+
+  // YAML betűméret (külön tárolva a terminálétól)
+  const setYamlFont = (v) => {
+    v = Math.min(24, Math.max(10, v));
+    $('#yamlFont').value = v;
+    $('#yamlFontVal').textContent = v + 'px';
+    $('#yamlOut').style.fontSize = v + 'px';
+    localStorage.setItem('yamlFontSize', v);
+  };
+  const savedYaml = parseInt(localStorage.getItem('yamlFontSize'), 10);
+  setYamlFont(savedYaml >= 10 && savedYaml <= 24 ? savedYaml : 15);
+  $('#yamlFont').addEventListener('input', (e) => setYamlFont(parseInt(e.target.value, 10)));
+  $('#yamlOut').addEventListener('wheel', (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    setYamlFont(parseInt($('#yamlFont').value, 10) + (e.deltaY < 0 ? 1 : -1));
+  }, { passive: false });
+
+  const showTab = () => {
+    app.querySelectorAll('.tab[data-tab]').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
+    body.classList.toggle('hidden', tab !== 'details');
+    $('#podYaml').classList.toggle('hidden', tab !== 'yaml');
+  };
+  const load = async () => {
+    try {
+      detail = await api('GET', `namespaces/${enc(ns)}/pods/${enc(name)}`);
+    } catch (e) {
+      detail = null;
+      body.innerHTML = `<div class="empty">Cannot load pod: ${esc(e.message)}</div>`;
+      return;
+    }
+    $('#pdTerm').classList.toggle('hidden', !(config.exec && detail.phase === 'Running' && !detail.deleted));
+    body.innerHTML = podDetailHtml(detail);
+    if (tab === 'yaml') await loadYaml();
+  };
+  const loadYaml = async () => {
+    const res = await api('GET', `namespaces/${enc(ns)}/pods/${enc(name)}/yaml`, { raw: true });
+    const t = await res.text();
+    if (t !== yamlText) { yamlText = t; $('#yamlOut').innerHTML = highlightYaml(t); }
+  };
+
+  app.querySelector('.tabs').addEventListener('click', (e) => {
+    const t = e.target.closest('.tab[data-tab]');
+    if (!t) return;
+    tab = t.dataset.tab;
+    showTab();
+    if (tab === 'yaml') loadYaml().catch((err) => { $('#yamlOut').textContent = 'Error: ' + err.message; });
+  });
+  $('#yamlCopy').addEventListener('click', async () => toast((await copyText(yamlText || '')) ? 'YAML copied' : 'Copy failed', 'ok'));
+  $('#pdLogs').addEventListener('click', () => openLogs(ns, name, detail ? detail.containers.map((c) => ({
+    name: c.name, init: c.kind === 'init', state: c.state.state + (c.state.reason ? ` (${c.state.reason})` : '') })) : []));
+  $('#pdDelete').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const ok = await confirmDialog({ title: 'Delete pod', text: `Delete pod "${name}" in namespace "${ns}"?`, okLabel: 'Delete' });
+    if (ok) runAction(btn, async () => {
+      await api('DELETE', `namespaces/${enc(ns)}/pods/${enc(name)}`);
+      toast(`${name} deleted`, 'ok');
+      location.hash = `#/ns/${enc(ns)}/pods`;
+    });
+  });
+  return { load };
+}
+
+// ---------- terminál ----------
+let xtermPromise = null;
+function loadXterm() {
+  if (!xtermPromise) {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = 'vendor/xterm/xterm.css';
+    document.head.appendChild(css);
+    const script = (src) => new Promise((resolve, reject) => {
+      const el = document.createElement('script');
+      el.src = src;
+      el.onload = resolve;
+      el.onerror = () => reject(new Error('Cannot load ' + src));
+      document.head.appendChild(el);
+    });
+    xtermPromise = script('vendor/xterm/xterm.js').then(() => script('vendor/xterm/addon-fit.js'))
+      .catch((e) => { xtermPromise = null; throw e; });
+  }
+  return xtermPromise;
+}
+
+function viewTerminal(ns, name) {
+  setCrumbs([{ label: ns, href: `#/ns/${enc(ns)}/pods` }, { label: name, href: `#/ns/${enc(ns)}/pod/${enc(name)}` }, { label: 'terminal' }]);
+  const storedSize = parseInt(localStorage.getItem('termFontSize'), 10);
+  const fontSize = storedSize >= 10 && storedSize <= 24 ? storedSize : 15;
+  app.innerHTML = `
+    <h2>${esc(name)} <span class="muted small">terminal</span></h2>
+    <div class="toolbar term-bar">
+      <label>Container <select id="termContainer"></select></label>
+      <label>Shell <select id="termShell"><option value="auto">auto</option><option value="bash">bash</option><option value="sh">sh</option></select></label>
+      <label class="term-font">Font <input type="range" id="termFont" min="10" max="24" step="1" value="${fontSize}"> <span id="termFontVal">${fontSize}px</span></label>
+      <button class="btn" id="termReconnect">Reconnect</button>
+      <a class="btn" href="#/ns/${enc(ns)}/pod/${enc(name)}">Close</a>
+      <span id="termStatus" class="muted small">Loading…</span>
+    </div>
+    <div id="term" class="term"></div>`;
+
+  const status = $('#termStatus'), termEl = $('#term');
+  const setStatus = (t) => { status.textContent = t; };
+  let closed = false, term = null, fit = null, ws = null, ro = null, copyTimer = null;
+
+  const send = (obj) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); };
+  const sendResize = () => { if (term) send({ type: 'resize', cols: term.cols, rows: term.rows }); };
+
+  const connect = () => {
+    if (closed || !term) return;
+    if (ws) { ws.onclose = null; ws.close(); }
+    term.reset();
+    const url = new URL(`api/namespaces/${enc(ns)}/pods/${enc(name)}/exec`, location.href);
+    url.search = new URLSearchParams({ container: $('#termContainer').value, shell: $('#termShell').value });
+    const httpUrl = url.href;
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    setStatus('Connecting…');
+    const sock = new WebSocket(url.href);
+    ws = sock;
+    sock.binaryType = 'arraybuffer';
+    let opened = false, exited = false;
+    sock.onopen = () => { opened = true; setStatus('Connected'); fit.fit(); sendResize(); term.focus(); };
+    sock.onmessage = (ev) => {
+      if (typeof ev.data === 'string') {
+        let m; try { m = JSON.parse(ev.data); } catch { return; }
+        exited = true;
+        if (m.type === 'exit') { setStatus(`Disconnected (exit code ${m.code})`); term.write(`\r\n\x1b[90m[process exited with code ${m.code}]\x1b[0m\r\n`); }
+        else { setStatus('Error: ' + m.message); term.write(`\r\n\x1b[31m${m.message}\x1b[0m\r\n`); }
+      } else {
+        term.write(new Uint8Array(ev.data));
+      }
+    };
+    sock.onclose = async () => {
+      if (closed || ws !== sock) return;
+      if (opened) { if (!exited) setStatus('Disconnected'); return; }
+      // Nem sikerült megnyitni: a sima GET érthető hibaüzenetet ad (ugyanazok az ellenőrzések)
+      let msg = 'connection failed';
+      try {
+        const res = await fetch(httpUrl, { cache: 'no-store' });
+        const j = await res.json().catch(() => ({}));
+        if (j.error) msg = j.error;
+      } catch { /* hálózati hiba */ }
+      setStatus('Error: ' + msg);
+      term.write(`\r\n\x1b[31m${msg}\x1b[0m\r\n`);
+    };
+  };
+
+  const setFont = (v) => {
+    v = Math.min(24, Math.max(10, v));
+    $('#termFont').value = v;
+    $('#termFontVal').textContent = v + 'px';
+    localStorage.setItem('termFontSize', v);
+    if (term) { term.options.fontSize = v; fit.fit(); }
+  };
+
+  (async () => {
+    if (!config.exec) { setStatus('Terminal is disabled on this server (ENABLE_EXEC)'); return; }
+    let detail;
+    try {
+      [detail] = await Promise.all([api('GET', `namespaces/${enc(ns)}/pods/${enc(name)}`), loadXterm()]);
+    } catch (e) { setStatus('Error: ' + e.message); return; }
+    if (closed) return;
+    const containers = detail.containers.filter((c) => c.kind === 'container');
+    $('#termContainer').innerHTML = containers.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
+    if (detail.phase !== 'Running') { setStatus(`Pod is not running (${detail.status})`); return; }
+
+    term = new window.Terminal({ fontSize, cursorBlink: true, scrollback: 5000,
+      fontFamily: 'ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace', theme: { background: '#000000' } });
+    fit = new window.FitAddon.FitAddon();
+    term.loadAddon(fit);
+    term.open(termEl);
+    fit.fit();
+
+    const enc8 = new TextEncoder();
+    term.onData((d) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(enc8.encode(d)); });
+    term.onBinary((d) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(Uint8Array.from(d, (c) => c.charCodeAt(0))); });
+    term.onResize(sendResize);
+    // Kijelölés = másolás (mint PuTTY / Linux terminálok), debounce-olva
+    term.onSelectionChange(() => {
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(async () => {
+        const sel = term.getSelection();
+        if (sel && await copyText(sel)) setStatus('Copied');
+      }, 150);
+    });
+    // Jobb gomb = beillesztés
+    termEl.addEventListener('contextmenu', async (e) => {
+      e.preventDefault();
+      try { term.paste(await navigator.clipboard.readText()); }
+      catch { setStatus('Paste blocked by browser – use Ctrl+Shift+V'); }
+    });
+    // Ctrl + görgő = betűméret
+    termEl.addEventListener('wheel', (e) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      setFont(parseInt($('#termFont').value, 10) + (e.deltaY < 0 ? 1 : -1));
+    }, { passive: false });
+    ro = new ResizeObserver(() => fit.fit());
+    ro.observe(termEl);
+
+    connect();
+  })();
+
+  $('#termFont').addEventListener('input', (e) => setFont(parseInt(e.target.value, 10)));
+  $('#termReconnect').addEventListener('click', connect);
+  $('#termContainer').addEventListener('change', connect);
+  $('#termShell').addEventListener('change', connect);
+
+  return {
+    load: async () => {}, // az auto-refresh ne nyúljon a terminálhoz
+    cleanup: () => {
+      closed = true;
+      clearTimeout(copyTimer);
+      if (ro) ro.disconnect();
+      if (ws) { ws.onclose = null; ws.close(); }
+      if (term) term.dispose();
+    },
+  };
+}
+
 // ---------- log ablak ----------
 const log = { ns: '', pod: '', abort: null, text: '', timer: null };
 const MAX_LOG_CHARS = 5_000_000;
@@ -474,6 +885,22 @@ $('#logClose').addEventListener('click', closeLogs);
 $('#logModal').addEventListener('click', (e) => { if (e.target.id === 'logModal') closeLogs(); });
 ['#logContainer', '#logTail', '#logFollow', '#logPrevious', '#logTimestamps'].forEach((s) =>
   $(s).addEventListener('change', loadLogs));
+// Betűméret (külön tárolva a terminálétól és a YAML-étól)
+function setLogFont(v) {
+  v = Math.min(24, Math.max(10, v));
+  $('#logFont').value = v;
+  $('#logFontVal').textContent = v + 'px';
+  $('#logOutput').style.fontSize = v + 'px';
+  localStorage.setItem('logFontSize', v);
+}
+const savedLogFont = parseInt(localStorage.getItem('logFontSize'), 10);
+setLogFont(savedLogFont >= 10 && savedLogFont <= 24 ? savedLogFont : 15);
+$('#logFont').addEventListener('input', (e) => setLogFont(parseInt(e.target.value, 10)));
+$('#logOutput').addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  setLogFont(parseInt($('#logFont').value, 10) + (e.deltaY < 0 ? 1 : -1));
+}, { passive: false });
 $('#logReload').addEventListener('click', loadLogs);
 $('#logFilter').addEventListener('input', renderLog);
 $('#logWrap').addEventListener('change', (e) => $('#logOutput').classList.toggle('wrap', e.target.checked));
@@ -490,10 +917,12 @@ async function refresh() {
 }
 
 function route() {
+  if (current && current.cleanup) current.cleanup();
   closeLogs();
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   if (parts[0] === 'ns' && parts[1]) {
-    if (parts.length >= 4) current = viewWorkload(parts[1], parts[2], parts[3]);
+    if (parts[2] === 'pod' && parts[3]) current = parts[4] === 'terminal' ? viewTerminal(parts[1], parts[3]) : viewPod(parts[1], parts[3]);
+    else if (parts.length >= 4) current = viewWorkload(parts[1], parts[2], parts[3]);
     else current = viewNamespace(parts[1], parts[2]);
   } else {
     current = viewNamespaces();
@@ -511,4 +940,5 @@ setInterval(() => {
   if (autoEl.checked && !document.hidden && $('#confirmModal').classList.contains('hidden')) refresh();
 }, 5000);
 
-route();
+// Előbb a feature flagek, hogy a Terminal gombok az első renderkor már helyesek legyenek.
+api('GET', 'config').then((c) => { config = c; }).catch(() => {}).finally(route);

@@ -11,6 +11,9 @@ metadata:
     haproxy.org/auth-realm: Pod-Manager
     # Hosszan futó log stream (follow) miatt:
     haproxy.org/timeout-server: "1h"
+    # Terminál (WebSocket) esetén a HAProxy a "timeout tunnel"-t használja. Ellenőrizendő clusteren,
+    # egyes controllereknél csak a ConfigMapben állítható:
+    # haproxy.org/timeout-tunnel: "1h"
     # --- Ha jcmoraisjr/haproxy-ingress-t használsz, helyette ezek kellenek
     #     (és a secretben egy "auth" kulcs htpasswd formátumban):
     # haproxy-ingress.github.io/auth-type: basic

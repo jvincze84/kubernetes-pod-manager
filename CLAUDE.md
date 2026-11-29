@@ -13,7 +13,7 @@ Read this first when resuming work. User-facing docs: `README.md` (English) and 
 
 A small Kubernetes web app for managing **pods**:
 
-- Go backend using client-go (`main.go`, a single file)
+- Go backend using client-go (`main.go`, plus `detail.go` for pod details and `exec.go` for the terminal)
 - Vanilla-JS frontend embedded with `go:embed` (`web/`)
 - Plain manifests (`deploy/`, no Helm). Auth is HAProxy Ingress basic auth (`ingressClassName: haproxy`)
 
@@ -23,6 +23,10 @@ A small Kubernetes web app for managing **pods**:
    - rollout restart (patching the `kubectl.kubernetes.io/restartedAt` annotation on the pod template)
    - Scale to 0 / Scale to 1: **Deployments only**, via the `scale` subresource, and the server rejects any
      other value
+   - **Terminal (pod exec) is allowed, opt-in** (approved 2026-11-28): off unless `ENABLE_EXEC=true`, extra RBAC
+     only in `deploy/01b-rbac-exec.yaml`, shell is a server-side whitelist (`auto|bash|sh`), never a
+     client-supplied command, container must be a non-init container of the pod spec. Nothing else may run
+     commands in pods.
 2. **The app does no authentication.** The Ingress does it. Don't add login logic unless asked.
 3. **Every new Kubernetes API call** must also be added to the ClusterRole (`deploy/01-rbac.yaml`) and to
    the RBAC list in **both** READMEs.
@@ -39,6 +43,27 @@ A small Kubernetes web app for managing **pods**:
    - Any API data put into HTML goes through `esc()`. Use `enc()` for URL segments.
 7. No Helm chart, no frontend build step or npm dependencies, no extra Go dependencies beyond client-go
    unless clearly justified.
+
+## Pod details and terminal (added 2026-11-28)
+
+- `detail.go`: `buildPodDetail()` produces the describe-like JSON in Go, the frontend only renders it. Events use
+  `Events(ns).List` with a field selector (RBAC `events: list`); an events failure does not fail the whole call
+  (`eventsError`). The Deployment link for ReplicaSet-owned pods is derived from the `pod-template-hash` label (no
+  ReplicaSet API call). YAML endpoint strips `managedFields`.
+- `exec.go`: browser ⇄ WebSocket (gorilla, pulled in by client-go's remotecommand anyway) ⇄ `remotecommand`
+  (WebSocket executor with SPDY fallback). **CSRF does not protect WebSockets** (the upgrade is a GET, browsers send basic
+  auth, no custom header possible), so `sameOrigin()` is mandatory (Origin must equal Host or X-Forwarded-Host). The user
+  chose Origin check only, no one-time token. Protocol: binary frames = raw stdin/stdout, text frames = JSON control
+  (`resize`, `exit`, `error`). A non-upgrade GET to the exec URL only validates and returns JSON, which the frontend uses
+  to show an error message when the WebSocket fails to open. Audit log: session start/end only, never input/output.
+- Terminal frontend: its own route `#/ns/{ns}/pod/{name}/terminal` (openable in a new tab). Views may return
+  `{load, cleanup}`; `route()` calls the previous view's `cleanup()`. xterm.js is vendored in `web/vendor/xterm/`
+  (`scripts/vendor-xterm.sh`, pinned versions and SHA256) and lazy-loaded on the first terminal open. Don't run
+  linters on the vendor dir. `/api/config` feature flags are fetched before the first route.
+- Cluster-wide clean (main page): `GET /api/completed-pods` previews, `POST /api/clean-completed?confirm=all-namespaces`
+  takes the previewed list (by UID) and deletes only those that are still `Succeeded` (server re-lists with
+  `status.phase=Succeeded`). Reuses `pods list/delete` RBAC, no new API call.
+- Smoke test starts a second container with `ENABLE_EXEC=true` for the exec checks.
 
 ## Environment facts
 
@@ -107,7 +132,9 @@ manifest fetch fail with 401. There is no service worker on purpose. Installing 
 
 ## Open / unverified
 
-- Never tested on a real cluster. That covers pod-status edge cases, log follow through HAProxy, and the
+- Never tested on a real cluster. The new pod details, the events field selector, exec over WebSocket vs. SPDY
+  fallback, HAProxy `timeout-tunnel` for the terminal, and clipboard behaviour (Chrome/Firefox/Safari) are all
+  unverified. That also covers pod-status edge cases, log follow through HAProxy, and the
   namespace counts.
 - The `haproxy.org/timeout-server` annotation on the Ingress is unverified. Some controllers only honour
   it in the ConfigMap. If log follow drops after about a minute, that is the cause.
@@ -127,3 +154,4 @@ manifest fetch fail with 401. There is no service worker on purpose. Installing 
 - 2026-11-22: UI translated to English (`web/app.js`, `web/index.html`, `web/manifest.json`).
 - 2026-11-28: namespace counters now running / pending / failing, with stuck-pending (>5 min) highlight.
 - 2026-11-28: namespace list legend under the search box and an "unhealthy pods only" filter.
+- 2026-11-28: Pod details view (describe-like + YAML tab) and opt-in terminal (`ENABLE_EXEC`), xterm.js vendored.

@@ -4,6 +4,8 @@
 //   - namespace-ek listázása
 //   - Deployment / StatefulSet / DaemonSet listázása, rollout restart
 //   - POD-ok listázása, státusza, törlése, logjainak megtekintése
+//   - POD részletek (describe), YAML
+//   - opcionális terminál a konténerekben (ENABLE_EXEC=true), lásd exec.go
 //
 // Hitelesítés: az Ingress (HAProxy basic auth) végzi, az alkalmazás nem.
 package main
@@ -47,7 +49,10 @@ const (
 )
 
 type server struct {
-	cs kubernetes.Interface
+	cs       kubernetes.Interface
+	cfg      *rest.Config
+	exec     execConfig
+	sessions execSessions
 }
 
 func main() {
@@ -64,16 +69,22 @@ func main() {
 		slog.Error("kubernetes client", "err", err)
 		os.Exit(1)
 	}
-	s := &server{cs: cs}
+	s := &server{cs: cs, cfg: cfg, exec: loadExecConfig()}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") })
+	mux.HandleFunc("GET /api/config", s.getConfig)
 	mux.HandleFunc("GET /api/namespaces", s.listNamespaces)
+	mux.HandleFunc("GET /api/completed-pods", s.listCompletedPods)
+	mux.HandleFunc("POST /api/clean-completed", s.cleanAllCompleted)
 	mux.HandleFunc("GET /api/namespaces/{ns}/pods", s.listPods)
 	mux.HandleFunc("DELETE /api/namespaces/{ns}/pods", s.deleteAllPods)
 	mux.HandleFunc("POST /api/namespaces/{ns}/clean-completed", s.cleanCompletedPods)
 	mux.HandleFunc("DELETE /api/namespaces/{ns}/pods/{pod}", s.deletePod)
+	mux.HandleFunc("GET /api/namespaces/{ns}/pods/{pod}", s.getPodDetail)
+	mux.HandleFunc("GET /api/namespaces/{ns}/pods/{pod}/yaml", s.getPodYAML)
 	mux.HandleFunc("GET /api/namespaces/{ns}/pods/{pod}/logs", s.podLogs)
+	mux.HandleFunc("GET /api/namespaces/{ns}/pods/{pod}/exec", s.execPod)
 	mux.HandleFunc("GET /api/namespaces/{ns}/workloads", s.listWorkloads)
 	mux.HandleFunc("GET /api/namespaces/{ns}/workloads/{kind}/{name}", s.getWorkload)
 	mux.HandleFunc("DELETE /api/namespaces/{ns}/workloads/{kind}/{name}/pods", s.deleteWorkloadPods)
@@ -104,6 +115,7 @@ func main() {
 	shCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shCtx)
+	s.sessions.closeAll() // a hijackelt (WebSocket) kapcsolatokat a Shutdown nem zárja le
 }
 
 func loadConfig() (*rest.Config, error) {
@@ -113,6 +125,17 @@ func loadConfig() (*rest.Config, error) {
 	// Helyi fejlesztéshez: ~/.kube/config vagy KUBECONFIG
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
+}
+
+func loadExecConfig() execConfig {
+	c := execConfig{Enabled: os.Getenv("ENABLE_EXEC") == "true", MaxSessions: 20, IdleTimeout: 30 * time.Minute}
+	if n, err := strconv.Atoi(os.Getenv("EXEC_MAX_SESSIONS")); err == nil && n > 0 {
+		c.MaxSessions = n
+	}
+	if d, err := time.ParseDuration(os.Getenv("EXEC_IDLE_TIMEOUT")); err == nil && d >= 0 {
+		c.IdleTimeout = d // 0 = nincs idle timeout
+	}
+	return c
 }
 
 func envOr(k, def string) string {
@@ -498,6 +521,92 @@ func (s *server) cleanCompletedPods(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, s.deletePods(r.Context(), ns, pods))
+}
+
+type completedPod struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid"`
+}
+
+// completedPods: az összes namespace Completed (phase=Succeeded) POD-ja. A szűrés szerver oldalon történik.
+func (s *server) completedPods(ctx context.Context) ([]corev1.Pod, error) {
+	list, err := s.cs.CoreV1().Pods("").List(ctx, metav1.ListOptions{
+		FieldSelector: "status.phase=" + string(corev1.PodSucceeded),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]corev1.Pod, 0, len(list.Items))
+	for _, p := range list.Items {
+		if p.Status.Phase == corev1.PodSucceeded && p.DeletionTimestamp == nil {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// listCompletedPods: előnézet a cluster szintű törléshez (semmit nem töröl).
+func (s *server) listCompletedPods(w http.ResponseWriter, r *http.Request) {
+	pods, err := s.completedPods(r.Context())
+	if err != nil {
+		writeK8sErr(w, err)
+		return
+	}
+	out := make([]completedPod, 0, len(pods))
+	for _, p := range pods {
+		out = append(out, completedPod{p.Namespace, p.Name, string(p.UID)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Namespace != out[j].Namespace {
+			return out[i].Namespace < out[j].Namespace
+		}
+		return out[i].Name < out[j].Name
+	})
+	writeJSON(w, http.StatusOK, out)
+}
+
+// cleanAllCompleted: csak azokat a POD-okat törli, amelyeket a kliens az előnézetben látott (UID alapján),
+// és amelyek a törlés pillanatában is Completed-ek. Így egy közben lefutott új POD-ot nem érint.
+func (s *server) cleanAllCompleted(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("confirm") != "all-namespaces" {
+		writeErr(w, http.StatusBadRequest, "confirm query parameter must equal all-namespaces")
+		return
+	}
+	var req struct {
+		Pods []completedPod `json:"pods"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil || len(req.Pods) == 0 {
+		writeErr(w, http.StatusBadRequest, "body must be {\"pods\":[{namespace,name,uid}, ...]} (the previewed list)")
+		return
+	}
+	approved := make(map[string]bool, len(req.Pods))
+	for _, p := range req.Pods {
+		approved[p.UID] = true
+	}
+	pods, err := s.completedPods(r.Context())
+	if err != nil {
+		writeK8sErr(w, err)
+		return
+	}
+	byNS := map[string][]corev1.Pod{}
+	for _, p := range pods {
+		if approved[string(p.UID)] {
+			byNS[p.Namespace] = append(byNS[p.Namespace], p)
+		}
+	}
+	res := deleteResult{Deleted: []string{}, Failed: map[string]string{}}
+	for ns, list := range byNS {
+		dr := s.deletePods(r.Context(), ns, list)
+		for _, n := range dr.Deleted {
+			res.Deleted = append(res.Deleted, ns+"/"+n)
+		}
+		for n, e := range dr.Failed {
+			res.Failed[ns+"/"+n] = e
+		}
+	}
+	slog.Info("clean all completed", "namespaces", len(byNS), "deleted", len(res.Deleted), "failed", len(res.Failed))
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *server) deletePod(w http.ResponseWriter, r *http.Request) {

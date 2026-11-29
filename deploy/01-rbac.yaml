@@ -18,6 +18,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "delete"]
+  # Pod részletek: események
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
   # POD logok
   - apiGroups: [""]
     resources: ["pods/log"]
