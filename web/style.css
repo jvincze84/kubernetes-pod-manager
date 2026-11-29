@@ -126,3 +126,9 @@ details pre { margin: 6px 0 0; white-space: pre-wrap; }
   .info-grid dt { margin-top: 6px; }
   .term { height: calc(100vh - 300px); }
 }
+.y-key { color: #79c0ff; }
+.y-str { color: #a5d6a7; }
+.y-num { color: #ffab70; }
+.y-bool { color: #d2a8ff; }
+.y-punct { color: #8b949e; }
+.y-comment { color: #6e7681; font-style: italic; }

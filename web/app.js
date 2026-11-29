@@ -509,6 +509,27 @@ function podDetailHtml(d) {
     <h3>Events</h3><div class="tablewrap">${events}</div>`;
 }
 
+// Egyszerű YAML szintaxiskiemelés (nincs külső függőség). Minden darab esc()-en megy át.
+function highlightYaml(text) {
+  const span = (cls, t) => `<span class="y-${cls}">${esc(t)}</span>`;
+  const value = (v) => {
+    if (!v) return '';
+    if (v.startsWith('#')) return span('comment', v);
+    if (/^(true|false|null|~)$/i.test(v)) return span('bool', v);
+    if (/^-?\d+(\.\d+)?$/.test(v)) return span('num', v);
+    if (/^[|>][+-]?\d*$/.test(v)) return span('punct', v);
+    return span('str', v);
+  };
+  const keyLine = /^(\s*(?:-\s+)*)("[^"]*"|'[^']*'|[^\s#:'"-][^:]*?|-[^\s:][^:]*?)(:)(\s+(.*))?$/;
+  return text.split('\n').map((line) => {
+    const m = keyLine.exec(line);
+    if (m) return esc(m[1]) + span('key', m[2]) + span('punct', ':') + (m[4] ? esc(m[4].slice(0, m[4].length - m[5].length)) + value(m[5]) : '');
+    const l = /^(\s*-\s+)(.*)$/.exec(line);
+    if (l) return span('punct', l[1]) + value(l[2]);
+    return value(line.trim()) ? esc(line.match(/^\s*/)[0]) + value(line.trim()) : esc(line);
+  }).join('\n');
+}
+
 function viewPod(ns, name) {
   setCrumbs([{ label: ns, href: `#/ns/${enc(ns)}/pods` }, { label: 'pod' }, { label: name }]);
   let tab = 'details', detail = null, yamlText = null;
@@ -551,7 +572,7 @@ function viewPod(ns, name) {
   const loadYaml = async () => {
     const res = await api('GET', `namespaces/${enc(ns)}/pods/${enc(name)}/yaml`, { raw: true });
     const t = await res.text();
-    if (t !== yamlText) { yamlText = t; $('#yamlOut').textContent = t; }
+    if (t !== yamlText) { yamlText = t; $('#yamlOut').innerHTML = highlightYaml(t); }
   };
 
   app.querySelector('.tabs').addEventListener('click', (e) => {
