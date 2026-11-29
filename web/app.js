@@ -12,10 +12,11 @@ let config = { exec: false }; // feature flagek a szervertől (/api/config)
 
 const KIND_LABEL = { deployment: 'Deployment', statefulset: 'StatefulSet', daemonset: 'DaemonSet' };
 
-async function api(method, path, { raw = false, signal } = {}) {
+async function api(method, path, { raw = false, signal, body } = {}) {
   const headers = {};
   if (method !== 'GET') headers['X-Requested-With'] = 'pod-manager';
-  const res = await fetch('api/' + path, { method, headers, signal, cache: 'no-store' });
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch('api/' + path, { method, headers, signal, cache: 'no-store', body: body === undefined ? undefined : JSON.stringify(body) });
   if (!res.ok) {
     let msg = res.status + ' ' + res.statusText;
     try { const j = await res.json(); if (j.error) msg = j.error; } catch { /* nem JSON */ }
@@ -72,11 +73,13 @@ function setCrumbs(parts) {
 }
 
 // ---------- megerősítő ablak ----------
-function confirmDialog({ title = 'Confirm', text, typeToConfirm = null, okLabel = 'Yes' }) {
+function confirmDialog({ title = 'Confirm', text, typeToConfirm = null, okLabel = 'Yes', list = '' }) {
   return new Promise((resolve) => {
     const modal = $('#confirmModal'), input = $('#confirmInput'), ok = $('#confirmOk');
     $('#confirmTitle').textContent = title;
     $('#confirmText').textContent = text;
+    $('#confirmList').textContent = list;
+    $('#confirmList').classList.toggle('hidden', !list);
     ok.textContent = okLabel;
     $('#confirmTypeWrap').classList.toggle('hidden', !typeToConfirm);
     $('#confirmExpected').textContent = typeToConfirm || '';
@@ -191,6 +194,7 @@ function viewNamespaces() {
   app.innerHTML = `
     <h2>Namespaces</h2>
     <div class="sub">Start typing a namespace name. Press Enter to open the first match.</div>
+    <div class="toolbar"><button class="btn warn" id="cleanAll" title="Delete all Completed (Succeeded) pods in every namespace. Shows the list first.">Clean all completed pods (all namespaces)</button></div>
     <input type="search" id="nsSearch" class="search-big" placeholder="Search namespaces…" value="${esc(saved)}" autofocus>
     <label class="ns-opt"><input type="checkbox" id="nsUnhealthy"${sessionStorage.getItem('nsUnhealthy') === '1' ? ' checked' : ''}> Only namespaces with unhealthy pods <span class="muted">(a pod is not Running, or not all of its containers are ready)</span></label>
     <div class="ns-legend muted">Counters: <span class="c-green">running</span> / <span class="c-yellow">pending</span> (not started yet; <span class="c-red">red&nbsp;!</span> = pending for over 5 min) / <span class="c-red">failing</span> (error states, e.g. CrashLoopBackOff). Completed pods are not counted.</div>
@@ -221,6 +225,26 @@ function viewNamespaces() {
       const items = render();
       if (items.length) location.hash = '#/ns/' + enc(items[0].name);
     }
+  });
+  $('#cleanAll').addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    runAction(btn, async () => {
+      const pods = await api('GET', 'completed-pods'); // előnézet, semmit nem töröl
+      if (!pods.length) { toast('There are no Completed pods in the cluster'); return; }
+      const byNs = {};
+      pods.forEach((p) => { (byNs[p.namespace] ||= []).push(p.name); });
+      const list = Object.entries(byNs).map(([ns, names]) => `${ns} (${names.length})\n` + names.map((n) => '  ' + n).join('\n')).join('\n\n');
+      const ok = await confirmDialog({
+        title: 'Delete all Completed pods',
+        text: `${pods.length} Completed (Succeeded) pod(s) in ${Object.keys(byNs).length} namespace(s) will be deleted. Only the pods listed below are deleted.`,
+        okLabel: `Delete ${pods.length} pods`,
+        list,
+      });
+      if (!ok) return;
+      const res = await api('POST', 'clean-completed?confirm=all-namespaces', { body: { pods } });
+      deleteSummary(res);
+      await current.load();
+    });
   });
   search.focus();
   search.setSelectionRange(search.value.length, search.value.length);

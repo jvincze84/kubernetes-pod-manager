@@ -44,6 +44,11 @@ check "bad workload kind"          400 -X POST -H "$H" "$BASE/api/namespaces/x/w
 check "scale only 0/1"             400 -X POST -H "$H" "$BASE/api/namespaces/x/workloads/deployment/y/scale?replicas=5"
 check "scale only deployments"     405 -X POST -H "$H" "$BASE/api/namespaces/x/workloads/statefulset/y/scale?replicas=0"
 
+check "completed preview reaches k8s" 500 "$BASE/api/completed-pods"
+check "clean-all: CSRF"            403 -X POST "$BASE/api/clean-completed"
+check "clean-all needs confirm"    400 -X POST -H "$H" "$BASE/api/clean-completed"
+check "clean-all needs list"       400 -X POST -H "$H" "$BASE/api/clean-completed?confirm=all-namespaces"
+check "clean-all reaches k8s"      500 -X POST -H "$H" -H 'Content-Type: application/json' -d '{"pods":[{"namespace":"x","name":"y","uid":"u"}]}' "$BASE/api/clean-completed?confirm=all-namespaces"
 check "pod detail reaches k8s"     500 "$BASE/api/namespaces/x/pods/y"
 check "pod yaml reaches k8s"       500 "$BASE/api/namespaces/x/pods/y/yaml"
 check "config"                     200 "$BASE/api/config"

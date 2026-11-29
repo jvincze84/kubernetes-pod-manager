@@ -14,6 +14,8 @@ frontend embedded into a single binary. The image is about 44 MB, distroless, an
   - **Clean**: deletes every Completed (`Succeeded`) pod in the namespace
   - Deployments, StatefulSets and DaemonSets with their ready state
   - Per workload: **Delete pods** and **Rollout restart**. Deployments also get **Scale to 0** and **Scale to 1**
+- **Clean all completed pods** on the main page: first lists every Completed pod in every namespace, and
+  only deletes exactly that list after you confirm
 - **Workload view**: the workload's pods (matched by label selector). Single pods can be deleted, and
   Terminating pods can be force-deleted
 - **Pod status** uses the same STATUS logic as `kubectl get pods`. Each pod also shows ready count,
@@ -181,6 +183,8 @@ Every mutating request requires the `X-Requested-With: pod-manager` header.
 |---|---|---|
 | GET | `/healthz` | Liveness/readiness probe |
 | GET | `/api/namespaces` | Namespaces with running/pending/failing pod counts |
+| GET | `/api/completed-pods` | Preview: all Completed (`Succeeded`) pods in the cluster (deletes nothing) |
+| POST | `/api/clean-completed?confirm=all-namespaces` | Delete the previewed Completed pods. Body: `{"pods":[{namespace,name,uid}]}`. Only listed pods that are still `Succeeded` are deleted |
 | GET | `/api/namespaces/{ns}/pods` | Pods in a namespace |
 | DELETE | `/api/namespaces/{ns}/pods?confirm={ns}` | Delete all pods in a namespace |
 | POST | `/api/namespaces/{ns}/clean-completed` | Delete Completed (`Succeeded`) pods |

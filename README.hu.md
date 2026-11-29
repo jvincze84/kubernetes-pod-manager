@@ -12,6 +12,7 @@ Kis webes felület Kubernetes POD-ok kezelésére (Go + client-go, beágyazott s
   - Deployment / StatefulSet / DaemonSet lista Ready-állapottal
   - Soronként: **Delete pods**, **Rollout restart**, Deploymentnél **Scale to 0** / **Scale to 1**
 - **Clean**: a namespace összes Completed (Succeeded) POD-jának törlése
+- **Clean all completed pods** a főoldalon: előbb kilistázza az összes namespace Completed podjait, és megerősítés után pontosan csak ezt a listát törli
 - Workload nézet: a hozzá tartozó POD-ok (label selector alapján), POD törlése, Terminating POD-nál force törlés
 - POD státusz (`kubectl get pods`-szal azonos STATUS logika), Ready, restartok, kor, node, IP, konténerállapotok
 - Logok: konténerválasztó, tail, follow (élő stream), előző konténer (`--previous`), időbélyeg, szűrés, letöltés

@@ -132,3 +132,5 @@ details pre { margin: 6px 0 0; white-space: pre-wrap; }
 .y-bool { color: #d2a8ff; }
 .y-punct { color: #8b949e; }
 .y-comment { color: #6e7681; font-style: italic; }
+.confirm-list { max-height: 40vh; overflow: auto; background: #0a0d11; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 12.5px; margin: 8px 0 0; }
+.modal-box.small:has(.confirm-list:not(.hidden)) { width: 640px; }

@@ -60,6 +60,9 @@ A small Kubernetes web app for managing **pods**:
   `{load, cleanup}`; `route()` calls the previous view's `cleanup()`. xterm.js is vendored in `web/vendor/xterm/`
   (`scripts/vendor-xterm.sh`, pinned versions and SHA256) and lazy-loaded on the first terminal open. Don't run
   linters on the vendor dir. `/api/config` feature flags are fetched before the first route.
+- Cluster-wide clean (main page): `GET /api/completed-pods` previews, `POST /api/clean-completed?confirm=all-namespaces`
+  takes the previewed list (by UID) and deletes only those that are still `Succeeded` (server re-lists with
+  `status.phase=Succeeded`). Reuses `pods list/delete` RBAC, no new API call.
 - Smoke test starts a second container with `ENABLE_EXEC=true` for the exec checks.
 
 ## Environment facts
