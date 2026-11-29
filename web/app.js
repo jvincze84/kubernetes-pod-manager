@@ -588,7 +588,7 @@ function viewPod(ns, name) {
     localStorage.setItem('yamlFontSize', v);
   };
   const savedYaml = parseInt(localStorage.getItem('yamlFontSize'), 10);
-  setYamlFont(savedYaml >= 10 && savedYaml <= 24 ? savedYaml : 13);
+  setYamlFont(savedYaml >= 10 && savedYaml <= 24 ? savedYaml : 15);
   $('#yamlFont').addEventListener('input', (e) => setYamlFont(parseInt(e.target.value, 10)));
   $('#yamlOut').addEventListener('wheel', (e) => {
     if (!e.ctrlKey) return;
@@ -665,7 +665,7 @@ function loadXterm() {
 function viewTerminal(ns, name) {
   setCrumbs([{ label: ns, href: `#/ns/${enc(ns)}/pods` }, { label: name, href: `#/ns/${enc(ns)}/pod/${enc(name)}` }, { label: 'terminal' }]);
   const storedSize = parseInt(localStorage.getItem('termFontSize'), 10);
-  const fontSize = storedSize >= 10 && storedSize <= 24 ? storedSize : 14;
+  const fontSize = storedSize >= 10 && storedSize <= 24 ? storedSize : 15;
   app.innerHTML = `
     <h2>${esc(name)} <span class="muted small">terminal</span></h2>
     <div class="toolbar term-bar">
@@ -894,7 +894,7 @@ function setLogFont(v) {
   localStorage.setItem('logFontSize', v);
 }
 const savedLogFont = parseInt(localStorage.getItem('logFontSize'), 10);
-setLogFont(savedLogFont >= 10 && savedLogFont <= 24 ? savedLogFont : 13);
+setLogFont(savedLogFont >= 10 && savedLogFont <= 24 ? savedLogFont : 15);
 $('#logFont').addEventListener('input', (e) => setLogFont(parseInt(e.target.value, 10)));
 $('#logOutput').addEventListener('wheel', (e) => {
   if (!e.ctrlKey) return;
