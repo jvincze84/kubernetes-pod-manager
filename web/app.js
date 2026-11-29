@@ -547,10 +547,30 @@ function viewPod(ns, name) {
     </div>
     <div id="podBody"><div class="empty">Loading…</div></div>
     <div id="podYaml" class="hidden">
-      <div class="toolbar"><button class="btn sm" id="yamlCopy">Copy</button></div>
-      <pre id="yamlOut" class="yaml mono small"></pre>
+      <div class="toolbar">
+        <button class="btn sm" id="yamlCopy">Copy</button>
+        <label class="term-font muted small">Font <input type="range" id="yamlFont" min="10" max="24" step="1"> <span id="yamlFontVal"></span></label>
+      </div>
+      <pre id="yamlOut" class="yaml mono"></pre>
     </div>`;
   const body = $('#podBody');
+
+  // YAML betűméret (külön tárolva a terminálétól)
+  const setYamlFont = (v) => {
+    v = Math.min(24, Math.max(10, v));
+    $('#yamlFont').value = v;
+    $('#yamlFontVal').textContent = v + 'px';
+    $('#yamlOut').style.fontSize = v + 'px';
+    localStorage.setItem('yamlFontSize', v);
+  };
+  const savedYaml = parseInt(localStorage.getItem('yamlFontSize'), 10);
+  setYamlFont(savedYaml >= 10 && savedYaml <= 24 ? savedYaml : 13);
+  $('#yamlFont').addEventListener('input', (e) => setYamlFont(parseInt(e.target.value, 10)));
+  $('#yamlOut').addEventListener('wheel', (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    setYamlFont(parseInt($('#yamlFont').value, 10) + (e.deltaY < 0 ? 1 : -1));
+  }, { passive: false });
 
   const showTab = () => {
     app.querySelectorAll('.tab[data-tab]').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
